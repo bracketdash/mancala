@@ -140,7 +140,6 @@ function hintText(minnie, state, player, over, aiTurn) {
 
 /* ---------- showing a move happen ---------- */
 
-
 // The pits lit up as their stones land, and the board part-way through a move.
 const motion = Playset.motion({
   onStop() {
@@ -164,6 +163,7 @@ function startSowing(minnie, { stepped, before }) {
   const move = mine || madeBy.get(now.state) || M.lastMoves(history)[0];
   if (!move) return; // the board was edited, or the turn handed over
   const steps = M.sowing(before.state, before.player, move);
+  if (!steps.length) return; // that pit was empty, so the board didn't come from sowing it
   const beat = Math.min(200, 2200 / steps.length), rate = Playset.speed.rate(), pace = beat / rate; // a big handful goes quicker
   minnie.minMoveTime = pace * steps.length + 500 / rate; // MinnieMax's next move waits for it
   const tick = (k) => {
