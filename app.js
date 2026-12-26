@@ -21,12 +21,11 @@ const stores = [...document.querySelectorAll(".board .big-pocket")];
 
 let settingAt = null; // the pit or store being set while the board is being edited
 let flipped = false; // is the board turned around, for someone sitting on the other side?
+let tools = null;    // the buttons beside the board
 let scores = null;  // MinnieMax's scored moves for the board shown, once they're in
 let played = null;  // the pit just tapped, for animate()
-let seen = null;    // the last step drawn, so only a new move is animated
 let showing = null; // the board partway through the last move, while its stones are still being sown
 let sowTimer = 0;
-let moving = [];     // the pits lit up as their stones land
 
 // The move behind each board MinnieMax could go to next. Several moves can make the same board, so the
 // board alone doesn't always say which one it played.
@@ -114,13 +113,7 @@ function render(minnie) {
     statusEl.textContent = `${sideOf(player)} player to move`;
   }
   hintEl.textContent = hintText(minnie, state, player, over, aiTurn);
-  undoEl.disabled = !minnie.canUndo();
-  turnEl.textContent = sideOf(M.other(player)) + "'s turn instead";
-  turnEl.disabled = aiTurn;
-  editEl.textContent = minnie.editing ? "Done" : "Edit board";
-  editEl.disabled = aiTurn;
-  editEl.classList.toggle("ps-btn--primary", !!minnie.editing);
-  clearEl.hidden = !minnie.editing;
+  tools?.show();
 }
 
 /** What else the best move does: another turn, or a capture. */
@@ -147,45 +140,41 @@ function hintText(minnie, state, player, over, aiTurn) {
 
 /* ---------- showing a move happen ---------- */
 
-/** How many times normal speed to play: the switch in the header (speed.js, shared by all the apps). */
-const rate = () => window.AnimationSpeed?.rate() ?? 1;
 
-/** Stop what's playing: the board is up to date already, so it's just drawn as it is. */
-function stopMoving() {
-  clearTimeout(sowTimer);
-  showing = null;
-  moving.forEach((a) => a.cancel());
-  moving = [];
-}
+// The pits lit up as their stones land, and the board part-way through a move.
+const motion = Playset.motion({
+  onStop() {
+    clearTimeout(sowTimer);
+    showing = null;
+  },
+});
 
 /**
  * Show the last move happening: the stones are picked up and dropped one pit at a time, then any
  * capture. The game itself is already up to date; only the numbers drawn catch up with it.
  * Only for a new move, not for Undo, editing or a reload.
  */
-function startSowing(minnie) {
-  const { history } = minnie;
-  const now = history[history.length - 1], before = history[history.length - 2];
-  if (now === seen) return; // only a setting changed
-  const isNew = !!before && before === seen, mine = played;
-  seen = now;
+function startSowing(minnie, { stepped, before }) {
+  if (!stepped) return; // only a setting changed
+  const mine = played;
   played = null;
-  stopMoving();
-  if (!isNew || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  motion.stop();
+  if (!before || Playset.calm()) return;
+  const { history } = minnie, now = minnie.getState();
   const move = mine || madeBy.get(now.state) || M.lastMoves(history)[0];
   if (!move) return; // the board was edited, or the turn handed over
   const steps = M.sowing(before.state, before.player, move);
-  const pace = Math.min(200, 2200 / steps.length) / rate(); // a big handful goes quicker
-  minnie.minMoveTime = pace * steps.length + 500 / rate(); // MinnieMax's next move waits for it
+  const beat = Math.min(200, 2200 / steps.length), rate = Playset.speed.rate(), pace = beat / rate; // a big handful goes quicker
+  minnie.minMoveTime = pace * steps.length + 500 / rate; // MinnieMax's next move waits for it
   const tick = (k) => {
     showing = k < steps.length - 1 ? steps[k].state : null;
     render(minnie);
     for (const [r, c] of steps[k].at) {
-      moving.push((r === "big" ? stores[c] : pits[r][c]).animate(
+      motion.run(r === "big" ? stores[c] : pits[r][c],
         [{ transform: k ? "scale(1.16)" : "scale(0.86)", backgroundColor: "var(--ps-piece-yellow)", color: "#1d2327" }, {}],
-        { duration: Math.max(260 / rate(), pace * 1.6), easing: "ease-out" }));
+        { duration: Math.max(260, beat * 1.6), easing: "ease-out" });
     }
-    if (showing) sowTimer = setTimeout(tick, k + 2 < steps.length || !isTaking(steps) ? pace : pace + 250 / rate(), k + 1);
+    if (showing) sowTimer = setTimeout(tick, k + 2 < steps.length || !isTaking(steps) ? pace : pace + 250 / rate, k + 1);
   };
   tick(0);
 }
@@ -195,12 +184,10 @@ const isTaking = (steps) => steps[steps.length - 1].at.length > 1;
 
 /* ---------- thinking ---------- */
 
-function think(minnie) {
+function think(minnie, change) {
   scores = null;
-  startSowing(minnie);
-  render(minnie);
-  minnie.getSuggestions().then((moves) => {
-    if (!moves) return; // nothing to show, or the board has changed since
+  startSowing(minnie, change);
+  minnie.suggest((moves) => { // at once with none, then again with some to show
     scores = moves;
     render(minnie);
   });
@@ -262,7 +249,7 @@ new MinnieMax({
   },
   getStateScore: ({ state, player }) => M.getStateScore(state, player),
   isGameOver: ({ state }) => M.isOver(state),
-  onChange: ({ minnie }) => think(minnie),
+  onChange: ({ minnie, ...change }) => think(minnie, change),
   onReady: ({ minnie }) => {
     pits.forEach((row, r) => row.forEach((pit, c) => pit.addEventListener("click", () => tapPit(minnie, [r, c]))));
     stores.forEach((store, c) => store.addEventListener("click", () => tapPit(minnie, ["big", c])));
@@ -273,14 +260,16 @@ new MinnieMax({
       Playset.store.write(FLIP_KEY, flipped);
       render(minnie);
     });
-    undoEl.addEventListener("click", () => minnie.undo());
-    turnEl.addEventListener("click", () => minnie.switchTurn());
-    editEl.addEventListener("click", stopMoving);
-    editEl.addEventListener("click", () => (minnie.editing ? stopEditing(minnie) : startEditing(minnie)));
-    clearEl.addEventListener("click", () => {
-      if (!minnie.editing) return;
-      minnie.editing.state = { bigPockets: [0, 0], smolPockets: [Array(M.PITS).fill(0), Array(M.PITS).fill(0)] };
-      render(minnie);
+    editEl.addEventListener("click", motion.stop);
+    tools = MinnieMax.bindTools(minnie, {
+      undo: undoEl, turn: turnEl, edit: editEl, clear: clearEl,
+      turnText: (player) => sideOf(player) + "'s turn instead",
+      onEdit: () => startEditing(minnie),
+      onDone: () => stopEditing(minnie),
+      onClear() {
+        minnie.editing.state = { bigPockets: [0, 0], smolPockets: [Array(M.PITS).fill(0), Array(M.PITS).fill(0)] };
+      },
+      onDraft: () => render(minnie),
     });
     window.MancalaApp = {
       minnie,
